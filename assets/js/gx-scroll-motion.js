@@ -1,4 +1,6 @@
 (() => {
+    // A replaced script instance must release its own listeners and animation work.
+    if (typeof window.GXScrollMotionDestroy === 'function') window.GXScrollMotionDestroy();
     const config = window.GXScrollMotionConfig || {};
     const presetMap = config.presets || {};
     const prefersReducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
@@ -15,6 +17,7 @@
     let ticking = false;
     let initialized = false;
     let rafId = null;
+    let removalObserver = null;
     const SCROLL_TRIGGER_ID = 'gx-scroll-motion';
     let lastScrollY = window.scrollY || window.pageYOffset || 0;
 
@@ -312,20 +315,22 @@
         applyNativeAtProgress(entry, 0);
         const startAt = (window.performance?.now?.() || Date.now()) + delay;
         const tick = (now) => {
+            entry.onLoadRafId = null;
+            if (!initialized || !entry.element.isConnected) return;
             const elapsed = now - startAt;
             if (elapsed < 0) {
-                window.requestAnimationFrame(tick);
+                entry.onLoadRafId = window.requestAnimationFrame(tick);
                 return;
             }
             const t = clamp(elapsed / duration, 0, 1);
             applyNativeAtProgress(entry, t);
             if (t < 1) {
-                window.requestAnimationFrame(tick);
+                entry.onLoadRafId = window.requestAnimationFrame(tick);
             } else {
                 entry.onLoadDone = true;
             }
         };
-        window.requestAnimationFrame(tick);
+        entry.onLoadRafId = window.requestAnimationFrame(tick);
     };
 
     const clearGSAP = (element) => {
@@ -579,7 +584,7 @@
         };
 
         // Create ScrollTrigger (no timeline needed — onUpdate drives everything)
-        ScrollTrigger.create(triggerOptions);
+        entry.gsapTrigger = ScrollTrigger.create(triggerOptions);
 
         // Per-panel effect support: each panel can have data-sm-panel-effect
         panels.forEach((panel) => {
@@ -610,7 +615,7 @@
         if (useChildren) {
             tweenVars.stagger = settings.staggerAmount;
         }
-        gsap.fromTo(target, fromVars, tweenVars);
+        entry.gsapAnimation = gsap.fromTo(target, fromVars, tweenVars);
         entry.onLoadDone = true;
         return true;
     };
@@ -671,7 +676,7 @@
         };
 
         if (useChildren) {
-            const timeline = window.gsap.timeline({
+            const timeline = entry.gsapAnimation = window.gsap.timeline({
                 defaults: { ease: 'none' },
                 scrollTrigger: triggerOptions,
             });
@@ -688,18 +693,34 @@
             return true;
         }
 
-        window.gsap.fromTo(element, fromVars, {
+        entry.gsapAnimation = window.gsap.fromTo(element, fromVars, {
             ...toVars,
             scrollTrigger: triggerOptions,
         });
         return true;
     };
 
-    const registerAnimations = () => {
-        animationElements.forEach(({ element }) => {
-            clearGSAP(element);
-            resetElement(element);
+    const disposeAnimation = (entry) => {
+        if (entry.onLoadRafId !== null && entry.onLoadRafId !== undefined) {
+            window.cancelAnimationFrame(entry.onLoadRafId);
+            entry.onLoadRafId = null;
+        }
+        entry.gsapTrigger?.kill();
+        entry.gsapAnimation?.scrollTrigger?.kill();
+        entry.gsapAnimation?.kill();
+        entry.gsapTrigger = entry.gsapAnimation = null;
+        clearGSAP(entry.element);
+        resetElement(entry.element);
+        (entry.textTargets || []).forEach(({ node, original }) => {
+            node.textContent = original;
+            delete node.dataset.smOriginalText;
         });
+        entry.textTargets = null;
+        entry.element.classList.remove('sm-motion-bound');
+    };
+
+    const registerAnimations = () => {
+        animationElements.forEach(disposeAnimation);
         animationElements = [];
         const selector = '.sm-animate, [data-sm-effect], .sm-fade-up, .sm-fade-down, .sm-fade-left, .sm-fade-right, .sm-scale-in, .sm-scale-out, .sm-rotate-in, .sm-blur-in, .sm-parallax, .sm-clip-reveal, .sm-stack-cards, .sm-scrub-zoom, .sm-scramble, .sm-type-in';
         document.querySelectorAll(selector).forEach((element) => {
@@ -764,7 +785,15 @@
         return rect.bottom > 0 && rect.top < viewportHeight;
     };
 
+    const disposeVideo = (state) => {
+        if (!state.markReady) return;
+        state.video.removeEventListener('loadedmetadata', state.markReady);
+        state.video.removeEventListener('canplay', state.markReady);
+        state.markReady = null;
+    };
+
     const registerVideos = () => {
+        videoElements.forEach(disposeVideo);
         videoElements = [];
         document.querySelectorAll('[data-sm-scroll-video]').forEach((video) => {
             const wrapper = video.closest('.sm-scroll-video');
@@ -779,14 +808,19 @@
             };
             video.muted = true;
             video.pause();
-            const markReady = () => {
+            state.markReady = () => {
+                disposeVideo(state);
                 state.ready = true;
                 if (state.pendingTime >= 0) {
                     try { video.currentTime = state.pendingTime; } catch (error) {}
                 }
             };
-            video.addEventListener('loadedmetadata', markReady, { once: true });
-            video.addEventListener('canplay', markReady, { once: true });
+            if (!state.ready) {
+                video.addEventListener('loadedmetadata', state.markReady, { once: true });
+                video.addEventListener('canplay', state.markReady, { once: true });
+            } else {
+                state.markReady = null;
+            }
             videoElements.push(state);
         });
     };
@@ -831,8 +865,24 @@
         });
     };
 
+    // A block builder/SPA can remove a section without unloading the page.
+    // Release detached records and any associated RAF, GSAP or media callbacks.
+    const pruneDetached = () => {
+        animationElements = animationElements.filter((entry) => {
+            if (entry.element.isConnected) return true;
+            disposeAnimation(entry);
+            return false;
+        });
+        videoElements = videoElements.filter((state) => {
+            if (state.video.isConnected) return true;
+            disposeVideo(state);
+            return false;
+        });
+    };
+
     const updateAll = () => {
         ticking = false;
+        pruneDetached();
         if (prefersReducedMotion.matches) {
             animationElements.forEach(({ element }) => {
                 clearGSAP(element);
@@ -866,8 +916,12 @@
     };
 
     const destroy = () => {
-        if (!initialized) return;
         initialized = false;
+        document.removeEventListener('DOMContentLoaded', init);
+        if (removalObserver) {
+            removalObserver.disconnect();
+            removalObserver = null;
+        }
 
         if (rafId) {
             window.cancelAnimationFrame(rafId);
@@ -887,12 +941,11 @@
             }
         }
 
-        animationElements.forEach(({ element }) => {
-            clearGSAP(element);
-            resetElement(element);
-        });
+        animationElements.forEach(disposeAnimation);
         animationElements = [];
+        videoElements.forEach(disposeVideo);
         videoElements = [];
+        if (window.GXScrollMotionDestroy === destroy) delete window.GXScrollMotionDestroy;
 
         document.documentElement.classList.remove('sm-motion-ready');
         document.querySelectorAll('.sm-motion-bound').forEach((element) => element.classList.remove('sm-motion-bound'));
@@ -915,15 +968,23 @@
                 prefersReducedMotion.addListener(requestUpdate);
             }
             window.addEventListener('beforeunload', destroy, { once: true });
-            window.GXScrollMotionDestroy = destroy;
+            if ('MutationObserver' in window && (animationElements.length || videoElements.length)) {
+                removalObserver = new MutationObserver((records) => {
+                    // Text-effect updates produce text-node mutations. Only
+                    // removals of elements can detach registered blocks/videos.
+                    if (records.some((record) => Array.from(record.removedNodes).some((node) => node.nodeType === 1))) {
+                        pruneDetached();
+                    }
+                });
+                removalObserver.observe(document.documentElement, { childList: true, subtree: true });
+            }
         } catch (error) {
-            initialized = false;
-            document.documentElement.classList.remove('sm-motion-ready');
-            document.querySelectorAll('.sm-motion-bound').forEach((element) => element.classList.remove('sm-motion-bound'));
+            destroy();
             console.error('GX Scroll Motion: init failed', error);
         }
     };
 
+    window.GXScrollMotionDestroy = destroy;
     if (document.readyState === 'loading') {
         document.addEventListener('DOMContentLoaded', init, { once: true });
     } else {

@@ -1,0 +1,10 @@
+{
+  "slug": "gx-scroll-motion",
+  "main": "gx-scroll-motion.php",
+  "repo": "GenexMarketingGit/gx-scroll-motion",
+  "roots": [
+    "gx-scroll-motion.php",
+    "assets",
+    "includes"
+  ]
+}

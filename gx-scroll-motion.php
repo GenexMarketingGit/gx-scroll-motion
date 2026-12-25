@@ -3,13 +3,14 @@
  * Plugin Name: GX Scroll Motion
  * Plugin URI: https://www.genexmarketing.com
  * Description: Scroll-synced video scrubbing and element animation effects for GeneratePress / GenerateBlocks layouts.
- * Version: 0.7.9
+ * Version: 0.7.10
  * Author: Genex Marketing Ltd.
  * License: GPL v2 or later
  * License URI: https://www.gnu.org/licenses/gpl-2.0.html
  * Text Domain: gx-scroll-motion
  * Requires at least: 6.0
  * Requires PHP: 7.4
+ * Update URI: https://github.com/GenexMarketingGit/gx-scroll-motion
  */
 
 if ( ! defined( 'ABSPATH' ) ) {
@@ -18,7 +19,7 @@ if ( ! defined( 'ABSPATH' ) ) {
 
 if ( ! class_exists( 'GX_Scroll_Motion' ) ) {
     final class GX_Scroll_Motion {
-        const VERSION = '0.7.9';
+        const VERSION = '0.7.10';
         const OPTION_KEY = 'gx_scroll_motion_settings';
 
         public static function init() {
@@ -723,3 +724,6 @@ Story panel child: sm-story-panel</pre>
 
     GX_Scroll_Motion::init();
 }
+
+require_once __DIR__ . '/includes/class-gx-github-updates.php';
+GX_Scroll_Motion_Github_Updates::hooks( __FILE__ );
